@@ -1,0 +1,69 @@
+name: CI-CD
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+    inputs:
+      deploy_target:
+        description: "Deployment target"
+        required: true
+        default: "cloudrun"
+        type: choice
+        options:
+          - cloudrun
+          - gke
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/271085679762/locations/global/workloadIdentityPools/github-pool/providers/github-provider
+          service_account: github-ci-sa@dileep-481002.iam.gserviceaccount.com
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Configure Docker
+        run: gcloud auth configure-docker us-central1-docker.pkg.dev
+
+      - name: Build Docker image
+        run: |
+          docker build -t us-central1-docker.pkg.dev/dileep-481002/backend-repo/backend:${{ github.sha }} .
+
+      - name: Push Docker image
+        run: |
+          docker push us-central1-docker.pkg.dev/dileep-481002/backend-repo/backend:${{ github.sha }}
+
+      - name: Deploy Cloud Run
+        if: github.event.inputs.deploy_target == 'cloudrun'
+        run: |
+          gcloud run deploy backend \
+            --image us-central1-docker.pkg.dev/dileep-481002/backend-repo/backend:${{ github.sha }} \
+            --region us-central1 \
+            --platform managed \
+            --allow-unauthenticated \
+            --quiet
+
+      - name: Deploy GKE
+        if: github.event.inputs.deploy_target == 'gke'
+        run: |
+          gcloud container clusters get-credentials backend-gke \
+            --zone us-central1-a \
+            --project dileep-481002
+
+          kubectl set image deployment/backend \
+            backend=us-central1-docker.pkg.dev/dileep-481002/backend-repo/backend:${{ github.sha }}
+
+          kubectl rollout status deployment/backend
+
